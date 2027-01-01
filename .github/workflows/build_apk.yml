@@ -40,10 +40,9 @@ jobs:
           text = p.read_text(encoding="utf-8")
           text = text.replace('android:label="nox_player"', 'android:label="NOX Player"')
           perms = """    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-"""
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
           if "READ_MEDIA_VIDEO" not in text:
               text = text.replace("<application", perms + "<application", 1)
           p.write_text(text, encoding="utf-8")
