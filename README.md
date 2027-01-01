@@ -1,2 +1,3 @@
 # nox_media_player
-Open Source Media Player 
+name: nox_Media_player
+description: NOX Player - Netflix-themed Flutter Android media player with Dolby Vision, HDR10, and Atmos badges.
