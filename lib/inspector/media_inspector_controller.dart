@@ -1,57 +1,74 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
+import 'audio_inspector_controller.dart';
 
-class AudioBadgeInfo {
-  final String label;
-  final String? channels;
-  final String? sampleRate;
-  final bool isSpatial;
-  final bool isLossless;
+class VideoBadgeInfo {
+  final String? hdrLabel;
+  final String? resolution;
+  final String? fps;
+  final String? codec;
+  final bool isDolbyVision;
+  final bool isHdr;
 
-  const AudioBadgeInfo({
-    required this.label,
-    this.channels,
-    this.sampleRate,
-    this.isSpatial = false,
-    this.isLossless = false,
+  const VideoBadgeInfo({
+    this.hdrLabel,
+    this.resolution,
+    this.fps,
+    this.codec,
+    this.isDolbyVision = false,
+    this.isHdr = false,
   });
 
-  static const empty = AudioBadgeInfo(label: 'NO AUDIO');
+  static const empty = VideoBadgeInfo();
 }
 
-class AudioInspectorController {
+class MediaInspectorController {
   final Player player;
-  final ValueNotifier<AudioBadgeInfo> badge =
-      ValueNotifier<AudioBadgeInfo>(AudioBadgeInfo.empty);
+  final AudioInspectorController audioInspector;
 
-  StreamSubscription<Track>? _trackSub;
-  StreamSubscription<Tracks>? _tracksSub;
+  final ValueNotifier<VideoBadgeInfo> videoBadge =
+      ValueNotifier<VideoBadgeInfo>(VideoBadgeInfo.empty);
+
+  StreamSubscription<VideoParams>? _videoParamsSub;
+  StreamSubscription<double>? _fpsSub;
   Timer? _debounce;
 
-  String _mpvCodecName = '';
-  String _mpvCodecFormat = '';
-  String _mpvAudioParams = '';
+  String _mpvVideoCodec = '';
+  String _mpvGamma = '';
+  String _mpvPrimaries = '';
+  String _mpvHdrPeak = '';
+  String _mpvDovi = '';
   String _sourceHint = '';
 
-  AudioInspectorController(this.player);
+  MediaInspectorController(this.player, this.audioInspector);
 
   Future<void> init() async {
-    _trackSub = player.stream.track.listen((_) => _scheduleRefresh());
-    _tracksSub = player.stream.tracks.listen((_) => _scheduleRefresh());
+    await audioInspector.init();
+
+    _videoParamsSub = player.stream.videoParams.listen((_) => _scheduleRefresh());
+    _fpsSub = player.stream.rate.listen((_) => _scheduleRefresh());
 
     final platform = player.platform;
     if (platform is NativePlayer) {
-      await platform.observeProperty('audio-codec-name', (value) async {
-        _mpvCodecName = value;
+      await platform.observeProperty('video-codec', (value) async {
+        _mpvVideoCodec = value;
         _scheduleRefresh();
       });
-      await platform.observeProperty('audio-codec-format', (value) async {
-        _mpvCodecFormat = value;
+      await platform.observeProperty('video-params/gamma', (value) async {
+        _mpvGamma = value;
         _scheduleRefresh();
       });
-      await platform.observeProperty('audio-params', (value) async {
-        _mpvAudioParams = value;
+      await platform.observeProperty('video-params/primaries', (value) async {
+        _mpvPrimaries = value;
+        _scheduleRefresh();
+      });
+      await platform.observeProperty('video-params/sig-peak', (value) async {
+        _mpvHdrPeak = value;
+        _scheduleRefresh();
+      });
+      await platform.observeProperty('dovi-profile', (value) async {
+        _mpvDovi = value;
         _scheduleRefresh();
       });
     }
@@ -59,159 +76,134 @@ class AudioInspectorController {
 
   void setSourceHint(String uriOrPath) {
     _sourceHint = uriOrPath.toLowerCase();
+    audioInspector.setSourceHint(uriOrPath);
     _scheduleRefresh();
   }
 
   void _scheduleRefresh() {
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 120), _refreshBadge);
+    _debounce = Timer(const Duration(milliseconds: 140), _refreshVideoBadge);
   }
 
-  Future<void> _refreshBadge() async {
-    final activeTrack = player.state.track.audio;
-
+  Future<void> _refreshVideoBadge() async {
+    final params = player.state.videoParams;
     final platform = player.platform;
+
     if (platform is NativePlayer) {
       try {
-        _mpvCodecName = await platform.getProperty('audio-codec-name');
-        _mpvCodecFormat = await platform.getProperty('audio-codec-format');
-        _mpvAudioParams = await platform.getProperty('audio-params');
+        _mpvVideoCodec = await platform.getProperty('video-codec');
+        _mpvGamma = await platform.getProperty('video-params/gamma');
+        _mpvPrimaries = await platform.getProperty('video-params/primaries');
+        _mpvHdrPeak = await platform.getProperty('video-params/sig-peak');
+        _mpvDovi = await platform.getProperty('dovi-profile');
       } catch (_) {}
     }
 
-    badge.value = _resolveBadge(activeTrack);
+    videoBadge.value = _resolveVideoBadge(params);
   }
 
-  AudioBadgeInfo _resolveBadge(AudioTrack? track) {
-    if (track == null || track.id == 'no') {
-      return AudioBadgeInfo.empty;
-    }
+  VideoBadgeInfo _resolveVideoBadge(VideoParams params) {
+    final w = params.w ?? 0;
+    final h = params.h ?? 0;
 
-    final combined = [
-      track.codec ?? '',
-      track.title ?? '',
-      track.language ?? '',
-      _mpvCodecName,
-      _mpvCodecFormat,
-      _mpvAudioParams,
-    ].join(' ').toLowerCase();
+    final resolution = switch (h) {
+      >= 4320 => '8K',
+      >= 2160 => '4K',
+      >= 1440 => '1440P',
+      >= 1080 => '1080P',
+      >= 720 => '720P',
+      > 0 => '${h}P',
+      _ => (w >= 3840 ? '4K' : null),
+    };
 
-    final channels = _extractChannels(track, _mpvAudioParams);
-    final sampleRate = _extractSampleRate(_mpvAudioParams);
+    final fpsVal = player.state.rate;
+    final fps = (fpsVal > 0 && fpsVal != 1.0) ? null : _extractFpsFromTrack();
 
-    if (combined.contains('atmos') ||
-        combined.contains('joc') ||
-        (combined.contains('truehd') && _sourceHint.contains('atmos'))) {
-      return AudioBadgeInfo(
-        label: 'DOLBY ATMOS',
-        channels: channels,
-        sampleRate: sampleRate,
-        isSpatial: true,
-        isLossless: combined.contains('truehd'),
+    final rawCodec = (_mpvVideoCodec.isNotEmpty
+            ? _mpvVideoCodec
+            : player.state.track.video.codec ?? '')
+        .toLowerCase();
+
+    final codec = rawCodec.contains('hevc') || rawCodec.contains('h265')
+        ? 'HEVC'
+        : rawCodec.contains('av1')
+            ? 'AV1'
+            : rawCodec.contains('h264') || rawCodec.contains('avc')
+                ? 'H.264'
+                : rawCodec.isNotEmpty
+                    ? rawCodec.toUpperCase()
+                    : null;
+
+    final gamma = _mpvGamma.toLowerCase();
+    final primaries = _mpvPrimaries.toLowerCase();
+    final peak = double.tryParse(_mpvHdrPeak) ?? 0;
+    final hasDovi = (_mpvDovi.isNotEmpty && _mpvDovi != 'no') ||
+        _sourceHint.contains('dv') ||
+        _sourceHint.contains('dovi') ||
+        _sourceHint.contains('dolby.vision');
+
+    if (hasDovi) {
+      return VideoBadgeInfo(
+        hdrLabel: 'DOLBY VISION',
+        resolution: resolution,
+        fps: fps,
+        codec: codec,
+        isDolbyVision: true,
+        isHdr: true,
       );
     }
 
-    if (combined.contains('truehd') || combined.contains('mlp')) {
-      return AudioBadgeInfo(
-        label: 'DOLBY TRUEHD',
-        channels: channels,
-        sampleRate: sampleRate,
-        isLossless: true,
+    final isPq = gamma.contains('pq') || gamma.contains('smpte2084');
+    if (isPq && (_sourceHint.contains('hdr10+') || _sourceHint.contains('hdr10plus'))) {
+      return VideoBadgeInfo(
+        hdrLabel: 'HDR10+',
+        resolution: resolution,
+        fps: fps,
+        codec: codec,
+        isHdr: true,
       );
     }
 
-    if (combined.contains('eac3') ||
-        combined.contains('e-ac-3') ||
-        combined.contains('dd+')) {
-      return AudioBadgeInfo(
-        label: 'DOLBY DIGITAL+',
-        channels: channels,
-        sampleRate: sampleRate,
+    if (isPq || (primaries.contains('2020') && peak > 1.5)) {
+      return VideoBadgeInfo(
+        hdrLabel: 'HDR10',
+        resolution: resolution,
+        fps: fps,
+        codec: codec,
+        isHdr: true,
       );
     }
 
-    if (combined.contains('ac3') ||
-        combined.contains('a52') ||
-        combined.contains('dolby')) {
-      return AudioBadgeInfo(
-        label: 'DOLBY DIGITAL',
-        channels: channels,
-        sampleRate: sampleRate,
+    if (gamma.contains('hlg') || gamma.contains('arib-std-b67')) {
+      return VideoBadgeInfo(
+        hdrLabel: 'HLG',
+        resolution: resolution,
+        fps: fps,
+        codec: codec,
+        isHdr: true,
       );
     }
 
-    if (combined.contains('dts:x') || combined.contains('dts-x')) {
-      return AudioBadgeInfo(
-        label: 'DTS:X',
-        channels: channels,
-        sampleRate: sampleRate,
-        isSpatial: true,
-        isLossless: true,
-      );
-    }
-
-    if (combined.contains('dts-hd') ||
-        combined.contains('dtshd') ||
-        combined.contains('dts_hd')) {
-      final isMa = combined.contains('ma') || combined.contains('master');
-      return AudioBadgeInfo(
-        label: isMa ? 'DTS-HD MA' : 'DTS-HD',
-        channels: channels,
-        sampleRate: sampleRate,
-        isLossless: true,
-      );
-    }
-
-    if (combined.contains('dts') || combined.contains('dca')) {
-      return AudioBadgeInfo(
-        label: 'DTS',
-        channels: channels,
-        sampleRate: sampleRate,
-      );
-    }
-
-    final rawCodec = (_mpvCodecFormat.isNotEmpty
-            ? _mpvCodecFormat
-            : track.codec ?? 'PCM')
-        .toUpperCase();
-
-    return AudioBadgeInfo(
-      label: rawCodec,
-      channels: channels,
-      sampleRate: sampleRate,
+    return VideoBadgeInfo(
+      hdrLabel: resolution != null ? 'SDR' : null,
+      resolution: resolution,
+      fps: fps,
+      codec: codec,
     );
   }
 
-  String? _extractChannels(AudioTrack track, String mpvParams) {
-    final chMatch = RegExp(r'channels=(\d+)').firstMatch(mpvParams);
-    final count = chMatch != null
-        ? int.tryParse(chMatch.group(1)!)
-        : track.channelscount;
-
-    return switch (count) {
-      8 => '7.1',
-      6 => '5.1',
-      2 => '2.0',
-      1 => '1.0',
-      final n? when n > 0 => '${n}CH',
-      _ => null,
-    };
-  }
-
-  String? _extractSampleRate(String mpvParams) {
-    final rateMatch = RegExp(r'samplerate=(\d+)').firstMatch(mpvParams);
-    if (rateMatch == null) return null;
-    final hz = int.tryParse(rateMatch.group(1)!);
-    if (hz == null) return null;
-    final khz = (hz / 1000).toStringAsFixed(hz % 1000 == 0 ? 0 : 1);
-    return '${khz}kHz';
+  String? _extractFpsFromTrack() {
+    final fps = player.state.track.video.fps;
+    if (fps == null || fps <= 0) return null;
+    final rounded = fps.round();
+    if ((fps - rounded).abs() < 0.25) return '${rounded}FPS';
+    return '${fps.toStringAsFixed(1)}FPS';
   }
 
   void dispose() {
     _debounce?.cancel();
-    _trackSub?.cancel();
-    _tracksSub?.cancel();
-    badge.dispose();
+    _videoParamsSub?.cancel();
+    _fpsSub?.cancel();
+    videoBadge.dispose();
   }
 }
-
