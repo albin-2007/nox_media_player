@@ -108,7 +108,7 @@ class _NoxPlayerScreenState extends State<NoxPlayerScreen> {
     if (path == null || !mounted) return;
 
     setState(() => _videoTitle = res!.files.single.name);
-    _mediaInspector.setSourceHint(res.files.single.name);
+    _mediaInspector.setSourceHint(res!.files.single.name);
     await _player.open(Media(path));
     _resetHideTimer();
   }
