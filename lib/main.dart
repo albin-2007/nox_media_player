@@ -104,11 +104,14 @@ class _NoxPlayerScreenState extends State<NoxPlayerScreen> {
 
   Future<void> _pickVideo() async {
     final res = await FilePicker.platform.pickFiles(type: FileType.video);
-    final path = res?.files.single.path;
-    if (path == null || !mounted) return;
+    if (res == null || res.files.isEmpty || !mounted) return;
 
-    setState(() => _videoTitle = res!.files.single.name);
-    _mediaInspector.setSourceHint(res.files.single.name);
+    final file = res.files.single;
+    final path = file.path;
+    if (path == null) return;
+
+    setState(() => _videoTitle = file.name);
+    _mediaInspector.setSourceHint(file.name);
     await _player.open(Media(path));
     _resetHideTimer();
   }
@@ -463,4 +466,3 @@ class _KeepAwake extends StatelessWidget {
     );
   }
 }
-
